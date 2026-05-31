@@ -1,7 +1,8 @@
 import streamlit as st
 import time
-from agents import build_reader_agent, build_search_agent, writer_chain, critic_chain
-
+import re
+from agents import writer_chain, critic_chain
+from tools import web_search, scrape_url
 # ── Page config ──────────────────────────────────────────────────────────────
 st.set_page_config(
     page_title="ResearchMind · AI Research Agent",
@@ -404,54 +405,84 @@ if run_btn:
         st.session_state.done = False
         st.rerun()
 
+# ── Run pipeline ──────────────────────────────────────────────────────────────
 if st.session_state.running and not st.session_state.done:
+
     results = {}
     topic_val = st.session_state.topic_input
 
-    # ── Step 1: Search ──
-    with st.spinner("🔍  Search Agent is working…"):
-        search_agent = build_search_agent()
-        sr = search_agent.invoke({
-            "messages": [("user", f"Find recent, reliable and detailed information about: {topic_val}")]
-        })
-        results["search"] = sr["messages"][-1].content
-        st.session_state.results = dict(results)
-    st.rerun() if False else None   # keep inline for now
+    # STEP 1 - SEARCH
+    with st.spinner("🔍 Search Agent is working…"):
 
-    # ── Step 2: Reader ──
-    with st.spinner("📄  Reader Agent is scraping top resources…"):
-        reader_agent = build_reader_agent()
-        rr = reader_agent.invoke({
-            "messages": [("user",
-                f"Based on the following search results about '{topic_val}', "
-                f"pick the most relevant URL and scrape it for deeper content.\n\n"
-                f"Search Results:\n{results['search'][:800]}"
-            )]
-        })
-        results["reader"] = rr["messages"][-1].content
-        st.session_state.results = dict(results)
+        query = f"Find recent, reliable and detailed information about: {topic_val}"
 
-    # ── Step 3: Writer ──
-    with st.spinner("✍️  Writer is drafting the report…"):
-        research_combined = (
-            f"SEARCH RESULTS:\n{results['search']}\n\n"
-            f"DETAILED SCRAPED CONTENT:\n{results['reader']}"
+        search_results = web_search.invoke(
+            {"query": query}
         )
-        results["writer"] = writer_chain.invoke({
-            "topic": topic_val,
-            "research": research_combined
-        })
+
+        results["search"] = search_results
         st.session_state.results = dict(results)
 
-    # ── Step 4: Critic ──
-    with st.spinner("🧐  Critic is reviewing the report…"):
-        results["critic"] = critic_chain.invoke({
-            "report": results["writer"]
-        })
+    # STEP 2 - SCRAPE BEST URL
+    with st.spinner("📄 Reader Agent is scraping top resources…"):
+
+        urls = re.findall(
+            r"URL:\s*(https?://\S+)",
+            results["search"]
+        )
+
+        if urls:
+
+            scraped_text = scrape_url.invoke(
+                {"url": urls[0]}
+            )
+
+            results["reader"] = scraped_text
+
+        else:
+
+            results["reader"] = "No URL found in search results."
+
+        st.session_state.results = dict(results)
+
+    # STEP 3 - WRITE REPORT
+    with st.spinner("✍️ Writer is drafting the report…"):
+
+        research_combined = f"""
+SEARCH RESULTS
+
+{results['search']}
+
+SCRAPED CONTENT
+
+{results['reader']}
+"""
+
+        report = writer_chain.invoke(
+            {
+                "topic": topic_val,
+                "research": research_combined,
+            }
+        )
+
+        results["writer"] = report
+        st.session_state.results = dict(results)
+
+    # STEP 4 - CRITIC REVIEW
+    with st.spinner("🧐 Critic is reviewing the report…"):
+
+        critique = critic_chain.invoke(
+            {
+                "report": results["writer"]
+            }
+        )
+
+        results["critic"] = critique
         st.session_state.results = dict(results)
 
     st.session_state.running = False
     st.session_state.done = True
+
     st.rerun()
 
 
